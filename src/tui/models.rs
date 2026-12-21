@@ -1373,8 +1373,61 @@ impl Models {
             View::List => {
                 page.split();
                 let body = &mut page.body;
+                let zh = self.cfg.ui.locale.as_deref() == Some("zh-cn") && !ui.display.ascii;
+                let active_uplink = crate::config::local_ai::active_uplink(&self.cfg);
+                body.heading(if zh {
+                    "当前执行引擎"
+                } else {
+                    "Active engine"
+                });
+                if let Some((uplink_name, _)) = active_uplink {
+                    body.push(if zh {
+                        format!(
+                            "外部代理 · {}   下方内置模型为备用",
+                            ui.safe(uplink_name)
+                        )
+                    } else {
+                        format!(
+                            "Local CLI / {}   built-in brain on standby",
+                            ui.safe(uplink_name)
+                        )
+                    });
+                } else {
+                    let brain_route = route(&self.cfg, Role::Brain);
+                    let brain_label = if let Some(p) = self.cfg.providers.get(brain_route.provider())
+                    {
+                        let model = effective(&self.cfg, Role::Brain, p);
+                        if !model.is_empty() {
+                            ui.safe(model)
+                        } else {
+                            provider_name(brain_route.provider(), ui)
+                        }
+                    } else {
+                        provider_name(brain_route.provider(), ui)
+                    };
+                    body.push(if zh {
+                        format!("内置直连 · {brain_label}   直接截屏与控桌面")
+                    } else {
+                        format!("Native API / {brain_label}   direct vision control")
+                    });
+                }
+                body.push(if zh {
+                    "[l] 切换本地 AI"
+                } else {
+                    "[l] Switch local AI"
+                });
+                body.blank();
+
                 let n = self.cfg.providers.len();
-                body.heading(t(K::ModelsProviders));
+                body.heading(if active_uplink.is_some() {
+                    if zh {
+                        format!("{} · 备用", t(K::ModelsProviders))
+                    } else {
+                        format!("{} / standby", t(K::ModelsProviders))
+                    }
+                } else {
+                    t(K::ModelsProviders).to_owned()
+                });
                 for (i, name) in self.cfg.providers.keys().enumerate() {
                     let source = t(self.sources[name]);
                     let name = ui.safe(name);
@@ -1389,15 +1442,30 @@ impl Models {
                 }
                 body.item(self.selected == n, format!("a  {}", t(K::ModelsAdd)));
                 body.blank();
-                body.heading(t(K::ModelsRoles));
+                body.heading(if active_uplink.is_some() {
+                    if zh {
+                        format!("{} · 备用", t(K::ModelsRoles))
+                    } else {
+                        format!("{} / standby", t(K::ModelsRoles))
+                    }
+                } else {
+                    t(K::ModelsRoles).to_owned()
+                });
                 for (i, role) in ROLES.into_iter().enumerate() {
                     let r = route(&self.cfg, role);
                     let mut value = provider_name(r.provider(), ui);
                     if let Some(p) = self.cfg.providers.get(r.provider()) {
                         let id = effective(&self.cfg, role, p);
                         if !id.is_empty() {
-                            value.push_str(" / ");
-                            value.push_str(&ui.safe(id))
+                            if id
+                                .to_ascii_lowercase()
+                                .starts_with(&r.provider().to_ascii_lowercase())
+                            {
+                                value = ui.safe(id);
+                            } else {
+                                value.push_str(" / ");
+                                value.push_str(&ui.safe(id));
+                            }
                         }
                     }
                     body.field(
@@ -1414,20 +1482,35 @@ impl Models {
                     body.heading(t(K::ModelsUplinks));
                     for (i, (name, u)) in self.cfg.uplinks.iter().enumerate() {
                         let selected = self.selected == n + 1 + ROLES.len() + i;
+                        let state_text = if u.enabled {
+                            if zh { "接管中" } else { t(K::TuiOn) }
+                        } else {
+                            t(K::TuiOff)
+                        };
                         body.item(
                             selected,
-                            format!(
-                                "{}    {}",
-                                ui.safe(name),
-                                t(if u.enabled { K::TuiOn } else { K::TuiOff })
-                            ),
+                            format!("{}    {state_text}", ui.safe(name)),
                         );
-                        if selected && let Some(job) = uplink.filter(|job| job.name == *name) {
+                        if selected {
                             if let Some(detail) = &mut page.detail {
                                 detail.heading(ui.safe(name));
                                 detail.blank();
-                                job.render(detail, ui);
-                            } else {
+                                detail.push(if u.enabled {
+                                    if zh {
+                                        "当前已接管任务执行"
+                                    } else {
+                                        "Active task engine"
+                                    }
+                                } else if zh {
+                                    "当前未启用，按 l 可切换激活"
+                                } else {
+                                    "Inactive; press l to switch"
+                                });
+                                if let Some(job) = uplink.filter(|job| job.name == *name) {
+                                    detail.blank();
+                                    job.render(detail, ui);
+                                }
+                            } else if let Some(job) = uplink.filter(|job| job.name == *name) {
                                 job.render(body, ui);
                                 body.focus = body.lines.len().checked_sub(1);
                             }

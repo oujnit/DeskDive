@@ -19,6 +19,7 @@ pub enum Action {
     Check,
     Auth,
     StartDaemon,
+    RestartDaemon,
     Request(IpcRequest),
     Probe { name: String, role: Option<String> },
 }
@@ -329,11 +330,12 @@ impl Console {
                         match local_ai::select_local_ai(&self.models.path, &entry.id) {
                             Ok((updated, _)) => {
                                 self.models.set_config(updated);
-                                self.notice = Some(if self.connection == Connection::Connected {
-                                    K::ModelsNextStart
-                                } else {
-                                    K::TuiSaved
-                                });
+                                if self.connection == Connection::Connected {
+                                    self.connection = Connection::Starting;
+                                    self.notice = Some(K::LiveStarting);
+                                    return Action::RestartDaemon;
+                                }
+                                self.notice = Some(K::TuiSaved);
                                 return Action::None;
                             }
                             Err(_) => self.notice = Some(K::TuiSaveFailed),
@@ -946,6 +948,7 @@ impl Console {
                 _ if matches!(request, IpcRequest::RecordStart | IpcRequest::RecordStop) => {
                     K::RecNoticeFailed
                 }
+                _ if matches!(request, IpcRequest::UplinkPrompt { .. }) => K::ModelsNextStart,
                 _ => K::TuiUnavailable,
             },
             Err(e) => match e.kind() {
@@ -1342,6 +1345,27 @@ pub async fn run_with_session(
                     Action::Request(req)=>{
                         let instance=app.status.as_ref().and_then(|s|s.instance.as_ref().map(|i|i.nonce));
                         jobs.push(ipc_call(ipc, req, instance).boxed())
+                    }
+                    Action::RestartDaemon => {
+                        hud.locale = app.settings.locale;
+                        hud.anchor = app.settings.hud_anchor;
+                        hud.style = app.settings.hud_style;
+                        hud.skin = app.settings.skin.clone();
+                        let cmd = command(Some(path), &hud, session.as_deref())?;
+                        jobs.push(
+                            async move {
+                                let _ = ipc.request(IpcRequest::Shutdown).await;
+                                for _ in 0..30 {
+                                    tokio::time::sleep(Duration::from_millis(100)).await;
+                                    if ipc.request(IpcRequest::StatusCurrent).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                let result = process(cmd, &Action::StartDaemon).await;
+                                Reply::Process(Action::StartDaemon, result)
+                            }
+                            .boxed(),
+                        );
                     }
                     _=>{
                         hud.locale=app.settings.locale;hud.anchor=app.settings.hud_anchor;

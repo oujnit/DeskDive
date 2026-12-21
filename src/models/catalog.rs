@@ -487,7 +487,7 @@ impl Catalog {
         };
         let kind = provider.kind.trim();
         match (kind, protocol) {
-            ("deepseek" | "deepseek-chat", _) => Some("deepseek-chat"),
+            ("deepseek" | "deepseek-chat", _) => Some("deepseek-flash"),
             (_, WireProtocol::GeminiLive) => Some("gemini-4-live"),
             (_, WireProtocol::DashScopeRealtime) => Some("qwen3.8-omni-flash-realtime"),
             _ => None,
@@ -1051,10 +1051,18 @@ fn resolve_tariff(
             cached_in_nano: 125,
             out_nano: 10000,
         }),
-        (EnginePresetId::DeepSeek, "deepseek-chat" | "deepseek-reasoner") => Some(Tariff::Flat {
+        (
+            EnginePresetId::DeepSeek,
+            "deepseek-flash" | "deepseek-chat" | "deepseek-reasoner",
+        ) => Some(Tariff::Flat {
             fresh_in_nano: 300,
             cached_in_nano: 6,
             out_nano: 1200,
+        }),
+        (EnginePresetId::DeepSeek, "deepseek-v4-pro") => Some(Tariff::Flat {
+            fresh_in_nano: 1320,
+            cached_in_nano: 44,
+            out_nano: 3960,
         }),
         (EnginePresetId::Gemini, "gemini-4-live" | "gemini-live") => Some(Tariff::Modality {
             text_in_nano: 750,

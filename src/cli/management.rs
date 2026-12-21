@@ -1,6 +1,7 @@
 use super::*;
 use crate::config::{
     CredentialsStore, EnvFileStore, ModelEdit, ProviderConfig, RoleRoute, SecretValue,
+    local_ai,
     migrate::{apply_migration, preview_legacy_toml},
     persist::save_model_edit,
 };
@@ -212,6 +213,127 @@ pub async fn dispatch_management(
         }
     };
     Ok(Some(output))
+}
+
+pub fn dispatch_local_ai(path: &Path, action: LocalAiCommand) -> Result<Value, ModelError> {
+    let config = match AppConfig::from_file(path) {
+        Ok(cfg) => cfg,
+        Err(_) => AppConfig::default(),
+    };
+    match action {
+        LocalAiCommand::List => {
+            let entries = local_ai::detect_local_ais(&config);
+            let active = entries.iter().find(|e| e.active).map(|e| e.id.clone());
+            Ok(json!({
+                "active": active,
+                "local_ais": entries,
+            }))
+        }
+        LocalAiCommand::Use { id, connect_mcp } => {
+            let (_, mut entry) = local_ai::select_local_ai(path, &id)
+                .map_err(|e| ModelError::Config(e.to_string()))?;
+            let mut mcp_outcome = None;
+            if connect_mcp
+                && let Some(host) = local_ai::host_kind_for_id(&entry.id)
+                && let Ok(exe) = std::env::current_exe()
+            {
+                let outcome = dispatch_connect(host, Some(&exe), None)
+                    .map_err(|e| ModelError::Config(e.to_string()))?;
+                entry.mcp_connected = true;
+                mcp_outcome = Some(outcome);
+            }
+            Ok(json!({
+                "selected": entry,
+                "mcp": mcp_outcome,
+                "restart_required": true,
+            }))
+        }
+    }
+}
+
+pub fn format_local_ai_human(value: &Value, zh: bool) -> String {
+    let mut out = String::new();
+    if let Some(items) = value["local_ais"].as_array() {
+        out.push_str(if zh {
+            "本机已探测到的 AI\n"
+        } else {
+            "Detected Local AIs\n"
+        });
+        if items.is_empty() {
+            out.push_str(if zh {
+                "  未检测到已配置的 API 密钥或本地 AI CLI。\n"
+            } else {
+                "  No configured API credentials or local AI CLIs detected.\n"
+            });
+            return out;
+        }
+        for item in items {
+            let mark = if item["active"].as_bool() == Some(true) {
+                "*"
+            } else {
+                " "
+            };
+            let id = item["id"].as_str().unwrap_or("");
+            let label = item["label"].as_str().unwrap_or(id);
+            let detail = item["detail"].as_str().unwrap_or("");
+            let mode = match item["mode"].as_str() {
+                Some("native_api") => {
+                    if zh { "原生直连" } else { "native-api" }
+                }
+                _ => {
+                    if zh { "本地CLI" } else { "local-cli" }
+                }
+            };
+            let mcp = match (item["mcp_host"].as_str(), item["mcp_connected"].as_bool()) {
+                (Some(_), Some(true)) => {
+                    if zh { " · MCP已挂载" } else { " · MCP connected" }
+                }
+                (Some(_), _) => {
+                    if zh { " · 支持MCP" } else { " · MCP ready" }
+                }
+                _ => "",
+            };
+            out.push_str(&format!(
+                "  [{mark}] {id:<12} {label:<18} {mode} · {detail}{mcp}\n"
+            ));
+        }
+        out.push_str(if zh {
+            "\n切换方式：deskdive local-ai use <id>（加 --connect-mcp 可同步挂载桌面 MCP 工具）\n"
+        } else {
+            "\nSwitch with: deskdive local-ai use <id> (add --connect-mcp to register DeskDive MCP)\n"
+        });
+    } else if let Some(selected) = value.get("selected") {
+        let id = selected["id"].as_str().unwrap_or("");
+        let label = selected["label"].as_str().unwrap_or(id);
+        let detail = selected["detail"].as_str().unwrap_or("");
+        let mode = if selected["mode"].as_str() == Some("native_api") {
+            if zh { "原生 API 直连" } else { "Native API" }
+        } else if zh {
+            "本地 CLI 代理"
+        } else {
+            "Local CLI"
+        };
+        if zh {
+            out.push_str(&format!("已切换默认本地 AI 为：{id} ({label})\n"));
+            out.push_str(&format!("模式：{mode}\n详情：{detail}\n"));
+            if let Some(mcp) = value.get("mcp").and_then(Value::as_str) {
+                out.push_str(&format!("MCP 状态：{mcp}\n"));
+            }
+            out.push_str(
+                "提示：如后台服务正在运行，请执行 deskdive daemon stop && deskdive daemon start 使其生效。\n",
+            );
+        } else {
+            out.push_str(&format!("Switched active local AI to: {id} ({label})\n"));
+            out.push_str(&format!("Mode: {mode}\nDetail: {detail}\n"));
+            if let Some(mcp) = value.get("mcp").and_then(Value::as_str) {
+                out.push_str(&format!("MCP: {mcp}\n"));
+            }
+            out.push_str(
+                "Tip: restart a running daemon with `deskdive daemon stop && deskdive daemon start`.\n",
+            );
+        }
+    }
+    out
 }
 
 pub fn dispatch_config(path: &Path, action: ConfigCommand) -> Result<Value, ModelError> {

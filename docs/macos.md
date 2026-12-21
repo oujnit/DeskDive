@@ -8,7 +8,11 @@ DeskDive ships prebuilt archives for macOS Apple Silicon (`aarch64-apple-darwin`
   ```sh
   xattr -d com.apple.quarantine "$(command -v deskdive)"
   ```
-- **Screen Recording and Accessibility**: macOS prompts separately for Screen Recording (display capture) and Accessibility (pointer and keyboard control). After enabling DeskDive in System Settings -> Privacy & Security, quit and reopen your terminal or coding agent host so the updated permissions apply.
+- **Screen Recording, Accessibility, and Input Monitoring**: macOS requires three separate privacy permissions in **System Settings -> Privacy & Security**:
+  - **Screen Recording** for display capture (`open "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"`)
+  - **Accessibility** for pointer and keyboard control (`open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"`)
+  - **Input Monitoring** for physical mouse/keyboard pause detection (`open "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"`)
+  After enabling your terminal or coding agent host in all three lists, completely quit and reopen it so the updated permissions apply.
 - **Notch, safe-area HUD, and menu bar tray**: DeskDive reads `NSScreen.safeAreaInsets` and AppKit `visibleFrame` automatically to keep the pill, popover, and bottom-right companion inside the usable display area. You can add extra top padding with `--hud-top-offset <PX>`. Left-clicking the monochrome template `NSStatusBar` icon opens Quick Controls; right-clicking opens the native menu.
 - **Headless runs (`--headless`)**: `deskdive run --headless`, `deskdive mcp --headless`, and `deskdive mcp --print-config` skip AppKit initialization when you do not need the floating HUD.
 

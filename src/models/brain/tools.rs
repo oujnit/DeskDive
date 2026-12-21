@@ -118,7 +118,11 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
         ),
         function(
             "key",
-            r#"Press a key chord. Supply separate key names, e.g. ["Ctrl","L"]."#,
+            if cfg!(target_os = "macos") {
+                r#"Press a key chord on macOS. Prefer "Cmd" over "Ctrl" for application shortcuts. Supply separate key names, e.g. ["Cmd","L"]."#
+            } else {
+                r#"Press a key chord. Supply separate key names, e.g. ["Ctrl","L"]."#
+            },
             json!({"chord":{"type":"array","items":string}}),
             &["chord"],
         ),
@@ -675,12 +679,18 @@ fn target(value: &Value, field: &str) -> Result<Target, ModelError> {
             .filter(|rest| !rest.is_empty());
         return Ok(Target::Query(stripped.unwrap_or(query).into()));
     }
-    if let Some(fields) = value.as_object().filter(|fields| fields.len() == 1) {
-        if let Some(query) = fields.get("query").and_then(Value::as_str) {
-            return Ok(Target::Query(query.into()));
+    if let Some(fields) = value.as_object() {
+        if fields.len() == 1 {
+            if let Some(query) = fields.get("query").and_then(Value::as_str) {
+                return Ok(Target::Query(query.into()));
+            }
+            if let Some(p) = fields.get("point") {
+                return point(p, &format!("{field}.point")).map(Target::Point);
+            }
         }
-        if let Some(p) = fields.get("point") {
-            return point(p, &format!("{field}.point")).map(Target::Point);
+        // Accept flat {"x": 0.5, "y": 0.5} targets emitted by models such as DeepSeek Flash.
+        if fields.len() == 2 && fields.contains_key("x") && fields.contains_key("y") {
+            return point(value, field).map(Target::Point);
         }
     }
     Err(invalid(format!(
@@ -709,10 +719,22 @@ fn parse(name: &str, args: &Value) -> Result<Update, ModelError> {
                     for variant in ["move", "click", "scroll"] {
                         if let Some(body) = map.get_mut(variant).and_then(Value::as_object_mut)
                             && let Some(raw) = body.get("target")
-                            && raw.is_string()
-                            && let Ok(Target::Query(q)) = target(raw, "target")
                         {
-                            body.insert("target".into(), json!({"query": q}));
+                            if raw.is_string()
+                                && let Ok(Target::Query(q)) = target(raw, "target")
+                            {
+                                body.insert("target".into(), json!({"query": q}));
+                            } else if let Some(fields) = raw.as_object()
+                                && fields.len() == 2
+                                && fields.contains_key("x")
+                                && fields.contains_key("y")
+                                && let Ok(Target::Point(p)) = target(raw, "target")
+                            {
+                                body.insert(
+                                    "target".into(),
+                                    json!({"point": {"x": p.x, "y": p.y}}),
+                                );
+                            }
                         }
                     }
                 }
@@ -783,7 +805,11 @@ fn parse(name: &str, args: &Value) -> Result<Update, ModelError> {
         },
         "key" => Action::Key {
             chord: Vec::<String>::deserialize(&args["chord"]).map_err(|_| {
-                invalid(r#"chord must be an array of key names, e.g. ["Ctrl","L"]"#)
+                invalid(if cfg!(target_os = "macos") {
+                    r#"chord must be an array of key names, e.g. ["Cmd","L"]"#
+                } else {
+                    r#"chord must be an array of key names, e.g. ["Ctrl","L"]"#
+                })
             })?,
         },
         "inspect" => Action::Inspect {
@@ -1037,5 +1063,32 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn direct_mode_accepts_flat_xy_target_and_grounded_rejects_it() {
+        let (parsed, _) = checked(
+            super::super::MotorMode::Direct,
+            "click",
+            json!({"target":{"x":0.25,"y":0.75}}),
+            true,
+        )
+        .unwrap_or_else(|e| panic!("direct flat target failed: {}", e.error));
+        assert_eq!(
+            parsed,
+            Update::Ready(Action::Click {
+                target: Target::Point(NormPoint { x: 0.25, y: 0.75 }),
+                button: MouseButton::Left,
+                count: 1,
+            })
+        );
+        let err = checked(
+            super::super::MotorMode::Grounded,
+            "click",
+            json!({"target":{"x":0.25,"y":0.75}}),
+            true,
+        )
+        .expect_err("flat coordinates must remain rejected in Grounded mode");
+        assert!(err.is_target_mismatch(), "{}", err.error);
     }
 }

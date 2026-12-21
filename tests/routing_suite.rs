@@ -1440,14 +1440,14 @@ fn example_profiles_resolve_offline_without_provider_credentials() {
         example.routing.brain,
         deskdive::config::RoleRoute::WithModel {
             provider: "shared".into(),
-            model: "deepseek-chat".into(),
+            model: "deepseek-flash".into(),
         }
     );
     assert_eq!(
         example.routing.verify,
         deskdive::config::RoleRoute::WithModel {
             provider: "shared".into(),
-            model: "deepseek-reasoner".into(),
+            model: "deepseek-v4-pro".into(),
         }
     );
     assert_eq!(
@@ -2764,12 +2764,12 @@ fn fixed_endpoint_defaults_match_catalog_and_pricing() {
         kind: "deepseek-chat".into(),
         ..Default::default()
     };
-    assert_eq!(catalog.effective_model(&ds), Some("deepseek-chat"));
+    assert_eq!(catalog.effective_model(&ds), Some("deepseek-flash"));
     let ds_plain = deskdive::config::ProviderConfig {
         kind: "deepseek".into(),
         ..Default::default()
     };
-    assert_eq!(catalog.effective_model(&ds_plain), Some("deepseek-chat"));
+    assert_eq!(catalog.effective_model(&ds_plain), Some("deepseek-flash"));
     let gemini = deskdive::config::ProviderConfig {
         kind: "gemini-live".into(),
         ..Default::default()
@@ -2790,6 +2790,8 @@ fn fixed_endpoint_defaults_match_catalog_and_pricing() {
     assert!(
         deskdive::telemetry::quote_micro_usd("qwen-omni-realtime", qwen_model, &usage).is_some()
     );
+    assert!(deskdive::telemetry::quote_micro_usd("deepseek", "deepseek-flash", &usage).is_some());
+    assert!(deskdive::telemetry::quote_micro_usd("deepseek", "deepseek-v4-pro", &usage).is_some());
     assert!(deskdive::telemetry::quote_micro_usd("deepseek", "deepseek-chat", &usage).is_some());
     let profile = deskdive::models::ProfileConfig {
         adapter: "qwen-omni-realtime".into(),

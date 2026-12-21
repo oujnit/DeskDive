@@ -213,7 +213,7 @@ impl UplinkAdaptor for ProcessAdaptor {
     fn capabilities(&self) -> UplinkCapabilities {
         UplinkCapabilities {
             prompt: true,
-            steer: true,
+            steer: self.config.kind != UplinkKind::CliPrompt,
             cancel_job: true,
             progress: true,
             permissions: self.config.kind == UplinkKind::Acp,
@@ -229,9 +229,15 @@ impl UplinkAdaptor for ProcessAdaptor {
             {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
-            let mut child = Command::new(&self.config.executable)
-                .args(&self.config.argv)
-                .stdin(Stdio::piped())
+            let kind = self.config.kind;
+            let mut command = Command::new(&self.config.executable);
+            command.args(&self.config.argv);
+            if kind == UplinkKind::CliPrompt {
+                command.arg(&text).stdin(Stdio::null());
+            } else {
+                command.stdin(Stdio::piped());
+            }
+            let mut child = command
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .kill_on_drop(true)
@@ -240,9 +246,12 @@ impl UplinkAdaptor for ProcessAdaptor {
             let (tx, controls) = mpsc::channel(16);
             *active = Some((job_ref, tx));
             let events = self.events.clone();
-            let kind = self.config.kind;
             tokio::spawn(async move {
-                let outcome = run(&mut child, controls, &events, job_ref, kind, text).await;
+                let outcome = if kind == UplinkKind::CliPrompt {
+                    run_cli_prompt(&mut child, controls, &events, job_ref).await
+                } else {
+                    run(&mut child, controls, &events, job_ref, kind, text).await
+                };
                 let _ = events
                     .send(UplinkEvent::Finished { job_ref, outcome })
                     .await;
@@ -449,6 +458,7 @@ async fn run(
         UplinkKind::Acp => acp::AcpClient::run(&mut session, text).await,
         UplinkKind::LocalStream => local_stream::run(&mut session, text).await,
         UplinkKind::CodexAppServer => local_stream::run_codex(&mut session, text).await,
+        UplinkKind::CliPrompt => unreachable!("CliPrompt handled by run_cli_prompt"),
     };
     let outcome = if session.cancelled {
         drop(session.input);
@@ -459,4 +469,111 @@ async fn run(
     };
     let _ = child.kill().await;
     outcome
+}
+
+fn extract_cli_line_progress(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('{')
+        && let Ok(val) = serde_json::from_str::<Value>(trimmed)
+    {
+        for ptr in [
+            "/delta",
+            "/text",
+            "/result",
+            "/message",
+            "/content/text",
+            "/params/delta",
+        ] {
+            if let Some(s) = val.pointer(ptr).and_then(Value::as_str) {
+                let clean: String = s
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .take(256)
+                    .collect();
+                if !clean.trim().is_empty() {
+                    return Some(clean);
+                }
+            }
+        }
+        return None;
+    }
+    let clean: String = trimmed
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(256)
+        .collect();
+    (!clean.trim().is_empty()).then_some(clean)
+}
+
+async fn run_cli_prompt(
+    child: &mut Child,
+    mut controls: mpsc::Receiver<Control>,
+    events: &mpsc::Sender<UplinkEvent>,
+    job: JobRef,
+) -> CommandOutcome {
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut buf = Vec::new();
+    let mut cancelled = false;
+    let deadline = tokio::time::sleep(Duration::from_secs(300));
+    tokio::pin!(deadline);
+
+    loop {
+        buf.clear();
+        let mut limited = (&mut output).take(1024 * 1024);
+        tokio::select! {
+            _ = &mut deadline => {
+                let _ = child.kill().await;
+                return CommandOutcome::Failed;
+            }
+            read = limited.read_until(b'\n', &mut buf) => {
+                match read {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        let line = String::from_utf8_lossy(&buf);
+                        if let Some(message) = extract_cli_line_progress(&line) {
+                            let _ = events.try_send(UplinkEvent::Progress {
+                                job_ref: job,
+                                message,
+                            });
+                        }
+                    }
+                    Err(_) => {
+                        let _ = child.kill().await;
+                        return CommandOutcome::Failed;
+                    }
+                }
+            }
+            command = controls.recv() => {
+                match command {
+                    Some(Control::Cancel(reply)) => {
+                        cancelled = true;
+                        let _ = reply.send(Ok(()));
+                        break;
+                    }
+                    Some(Control::Steer(_, reply)) => {
+                        let _ = reply.send(Err(io::ErrorKind::Unsupported.into()));
+                    }
+                    Some(Control::Decide(_, _, reply)) => {
+                        let _ = reply.send(Err(io::ErrorKind::Unsupported.into()));
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+
+    if cancelled {
+        let _ = child.kill().await;
+        return CommandOutcome::Cancelled;
+    }
+    match timeout(Duration::from_secs(5), child.wait()).await {
+        Ok(Ok(status)) if status.success() => CommandOutcome::Completed,
+        _ => {
+            let _ = child.kill().await;
+            CommandOutcome::Failed
+        }
+    }
 }

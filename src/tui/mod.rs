@@ -8,7 +8,9 @@ use crate::{
     config::{
         AppConfig, CredentialsStore, EnvFileStore, HudAnchor, HudStyle, MemoryProfileId,
         QwenRegion, SecretSource, SkinId,
+        local_ai::{self, LocalAiEntry, LocalAiMode},
     },
+    connect,
     control::{ActionPacing, ExecutionMode, SessionState},
     daemon::{
         DaemonIpc, DaemonStatus, IpcRequest, IpcResponse, JobRef, RuntimeSettings,
@@ -738,6 +740,9 @@ pub struct Console {
     pub history: Vec<HistoryRecord>,
     pub skins: Vec<SkinId>,
     pub notice: Option<K>,
+    prompt: Option<Editor>,
+    prompt_sending: bool,
+    local_ai_picker: Option<(Vec<LocalAiEntry>, usize)>,
     uplink: Option<UplinkJob>,
     models: models::Models,
     activity: Activity,
@@ -801,19 +806,28 @@ impl Console {
         let w = frame.area().width;
         let mut page = Page::new(self.ui(), w);
         let base = &self.scroll[self.tab as usize];
-        let scroll = match self.tab {
-            Tab::Live => {
-                self.live(&mut page);
-                base
+        let scroll = if let Some((entries, selected)) = &self.local_ai_picker {
+            self.render_local_ai_picker(&mut page, entries, *selected);
+            base
+        } else {
+            match self.tab {
+                Tab::Live => {
+                    self.live(&mut page);
+                    base
+                }
+                Tab::Models => self.models.render(&mut page, base, self.uplink.as_ref()),
+                Tab::Activity => self.activity(&mut page, base),
+                Tab::System => self.system(&mut page, base),
             }
-            Tab::Models => self.models.render(&mut page, base, self.uplink.as_ref()),
-            Tab::Activity => self.activity(&mut page, base),
-            Tab::System => self.system(&mut page, base),
         };
         if let Some(message) = self.notice {
             page.notice = page.ui.text(message).into()
         }
-        if self.uplink.as_ref().is_some_and(|job| job.draft.is_some()) {
+        if self.local_ai_picker.is_some() {
+            page.hints = vec![("Enter", K::TuiSelect), BACK];
+        } else if self.prompt.is_some()
+            || self.uplink.as_ref().is_some_and(|job| job.draft.is_some())
+        {
             page.hints = EDIT_KEYS.to_vec();
         } else if self.root() {
             page.hints
@@ -821,9 +835,61 @@ impl Console {
         }
         page.draw(frame, self.header(w), scroll);
     }
+    fn render_local_ai_picker(&self, page: &mut Page, entries: &[LocalAiEntry], selected: usize) {
+        let ui = page.ui;
+        let zh = self.settings.locale == Locale::ZhCn && !ui.display.ascii;
+        let body = &mut page.body;
+        body.heading(if zh {
+            "选择本地已配置 AI"
+        } else {
+            "Select local AI"
+        });
+        body.blank();
+        if entries.is_empty() {
+            body.push(if zh {
+                "未检测到已配置的本地 AI 或 API 密钥。"
+            } else {
+                "No configured local AIs or API keys detected."
+            });
+            return;
+        }
+        for (i, entry) in entries.iter().enumerate() {
+            let mark = if entry.active { "[x]" } else { "[ ]" };
+            let mode = match entry.mode {
+                LocalAiMode::NativeApi => {
+                    if zh { "原生直连" } else { "Native API" }
+                }
+                LocalAiMode::LocalCli => {
+                    if zh { "本地CLI" } else { "Local CLI" }
+                }
+            };
+            let mcp = match (&entry.mcp_host, entry.mcp_connected) {
+                (Some(_), true) => {
+                    if zh { "  MCP已挂载" } else { "  MCP connected" }
+                }
+                (Some(_), false) => {
+                    if zh { "  按m挂载MCP" } else { "  press m for MCP" }
+                }
+                (None, _) => "",
+            };
+            body.item(
+                i == selected,
+                format!("{mark} {}  {mode}{mcp}", ui.safe(&entry.label)),
+            );
+        }
+        body.blank();
+        body.push(if zh {
+            "回车切换并保存，支持 MCP 的工具可按 m 一键挂载桌面控制。"
+        } else {
+            "Press Enter to switch and save, or m to register DeskDive MCP on supported hosts."
+        });
+    }
     fn root(&self) -> bool {
+        if self.local_ai_picker.is_some() {
+            return false;
+        }
         match self.tab {
-            Tab::Live => self.system.picker.is_none(),
+            Tab::Live => self.system.picker.is_none() && self.prompt.is_none(),
             Tab::Models => self.models.root(),
             Tab::Activity => !self.activity.detail,
             Tab::System => {
@@ -887,6 +953,30 @@ impl Console {
                 page.notice = t(reason).into();
             }
             body.blank();
+            let zh = self.settings.locale == Locale::ZhCn && !ui.display.ascii;
+            if let Some(editor) = &self.prompt {
+                body.heading(if zh { "发送任务指令" } else { "Send command" });
+                body.push(editor.display(ui, false, body.width));
+                body.blank();
+            } else if self.prompt_sending {
+                body.push(if zh {
+                    "正在执行指令，随时移动鼠标可暂停，双击 Esc 停止。"
+                } else {
+                    "Running command. Move pointer to pause or double-Esc to stop."
+                });
+                body.blank();
+            } else {
+                body.push(if zh {
+                    "[t] 发送指令"
+                } else {
+                    "[t] Send command"
+                });
+                body.push(if zh {
+                    "[l] 选择本地 AI"
+                } else {
+                    "[l] Select local AI"
+                });
+            }
             for (k, label) in [
                 if paused {
                     ("r", K::BtnResume)
@@ -927,6 +1017,16 @@ impl Console {
                 Connection::Stopped => {
                     body.heading(t(K::LiveStopped));
                     body.push(format!("[s] {}", t(K::LiveStart)));
+                    body.push(if self.settings.locale == Locale::ZhCn && !ui.display.ascii {
+                        "[l] 选择本地 AI"
+                    } else {
+                        "[l] Select local AI"
+                    });
+                    body.push(if self.settings.locale == Locale::ZhCn && !ui.display.ascii {
+                        "提示：按 s 启动后台服务后，按 t 即可直接输入任务指令。"
+                    } else {
+                        "Tip: press s to start the daemon, then press t to send a command."
+                    });
                 }
                 Connection::Starting => body.heading(t(K::LiveStarting)),
                 Connection::Unavailable(error) => {
@@ -952,6 +1052,14 @@ impl Console {
             body.push(format!("{}    {}", t(K::RecRow), t(K::RecUnavailable)));
             body.blank();
             body.heading(t(K::LiveSavedRoute));
+            if let Some((name, _)) = local_ai::active_uplink(&self.models.cfg) {
+                let zh = self.settings.locale == Locale::ZhCn && !ui.display.ascii;
+                body.push(format!(
+                    "{}   {}",
+                    if zh { "本地代理" } else { "Local AI" },
+                    ui.safe(name)
+                ));
+            }
             self.models.saved_route(ui, body);
         }
         body.blank();

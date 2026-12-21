@@ -147,6 +147,7 @@ pub(in crate::models) trait Codec: Clone + Send + Sync + 'static {
         data: String,
         detail: &str,
     ) -> Result<(), ModelError>;
+    fn attach_context(&self, _turn: &mut Vec<Value>, _note: String) {}
     fn prune_images(&self, turn: &mut [Value]);
     fn answer(&self, call: &Call, result: &Value) -> Value;
     fn answers(&self, items: Vec<Value>) -> Vec<Value> {
@@ -587,6 +588,9 @@ impl<C: Codec> Brain for Client<C> {
                 let mut scene = history.scene;
                 if let Some((o, revision)) = screen.take() {
                     history.epoch.offer(&o, revision, &mut scene);
+                    if let Some(note) = format_active_window_context(&o) {
+                        client.codec.attach_context(&mut turn, note);
+                    }
                     let vision = &client.config.vision;
                     let image = media::jpeg(o.frame, vision.vision_max_edge).await?;
                     client
@@ -600,4 +604,27 @@ impl<C: Codec> Brain for Client<C> {
             Ok(())
         })
     }
+}
+
+fn format_active_window_context(o: &crate::desktop::Observation) -> Option<String> {
+    let w = o.active_window.as_ref()?;
+    let app = w.app.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let title = (!w.title.trim().is_empty()).then_some(w.title.trim());
+    if app.is_none() && title.is_none() {
+        return None;
+    }
+    let mut parts = Vec::with_capacity(3);
+    if let Some(app) = app {
+        let truncated: String = app.chars().take(60).collect();
+        parts.push(format!("app={}", serde_json::json!(truncated)));
+    }
+    if let Some(title) = title {
+        let truncated: String = title.chars().take(120).collect();
+        parts.push(format!("title={}", serde_json::json!(truncated)));
+    }
+    parts.push(format!("screen={}x{}", o.bounds.width, o.bounds.height));
+    Some(format!(
+        "[active_window (untrusted desktop metadata): {}]",
+        parts.join(", ")
+    ))
 }

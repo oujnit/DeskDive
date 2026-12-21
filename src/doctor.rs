@@ -217,6 +217,9 @@ async fn worker(report: &mut Report, name: &str, minor: u8, modules: &str) {
 const DISPLAY_FIX: &str = "xvfb-run -a deskdive doctor";
 #[cfg(not(target_os = "linux"))]
 const DISPLAY_FIX: &str = "deskdive run --headless --text-only";
+const MACOS_INPUT_MONITOR_FIX: &str = "Enable Input Monitoring in System Settings > Privacy & Security, then reopen your terminal: open \"x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent\"";
+const MACOS_ACCESSIBILITY_FIX: &str = "Enable Accessibility in System Settings > Privacy & Security, then reopen your terminal: open \"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility\"";
+const MACOS_SCREEN_RECORDING_FIX: &str = "Enable Screen Recording in System Settings > Privacy & Security, then reopen your terminal: open \"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture\"";
 
 #[cfg(target_os = "linux")]
 fn extensions(report: &mut Report) {
@@ -442,7 +445,11 @@ async fn display(
         } else {
             DoctorDetailUnavailable
         },
-        DISPLAY_FIX,
+        if cfg!(target_os = "macos") {
+            MACOS_INPUT_MONITOR_FIX
+        } else {
+            DISPLAY_FIX
+        },
     );
     report.check(
         DoctorCheckInputInjection,
@@ -458,6 +465,8 @@ async fn display(
         },
         if xwayland {
             "deskdive doctor --session wayland (or sign in on Xorg)"
+        } else if cfg!(target_os = "macos") {
+            MACOS_ACCESSIBILITY_FIX
         } else {
             DISPLAY_FIX
         },
@@ -709,16 +718,22 @@ pub(crate) async fn models(
     for (origin, result) in futures::future::join_all(probes).await {
         match result {
             Ok(()) => report.check(origin, true, DoctorDetailConnected, ""),
+            Err(ProbeFailure::Status(401 | 403) | ProbeFailure::WebSocketStatus(401 | 403)) => {
+                report.check(
+                    origin,
+                    true,
+                    CheckText::translated(
+                        "reachable (auth required; probe sends no credentials)",
+                        DoctorDetailConnected,
+                    ),
+                    "",
+                )
+            }
             Err(error) => report.check(
                 origin,
                 false,
                 probe_detail(&error),
-                match error {
-                    ProbeFailure::Status(401 | 403) | ProbeFailure::WebSocketStatus(401 | 403) => {
-                        "Check provider authentication"
-                    }
-                    _ => "Check the configured provider endpoint and network",
-                },
+                "Check the configured provider endpoint and network",
             ),
         }
     }
@@ -728,6 +743,8 @@ pub(crate) async fn models(
 fn desktop_error_fix(message: &str) -> &'static str {
     if message.contains("GNOME XWayland") || message.contains("--session wayland") {
         "deskdive doctor --session wayland (or sign in on Xorg with --session x11)"
+    } else if message.contains("Screen Recording") {
+        MACOS_SCREEN_RECORDING_FIX
     } else {
         DISPLAY_FIX
     }
@@ -849,5 +866,6 @@ mod tests {
         assert!(!masked.contains("xvfb-run"));
         assert!(masked.contains("--session wayland"));
         assert_eq!(desktop_error_fix("display vanished"), DISPLAY_FIX);
+        assert!(desktop_error_fix("Enable Screen Recording").contains("Privacy_ScreenCapture"));
     }
 }

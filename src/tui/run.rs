@@ -283,6 +283,10 @@ impl Console {
         &sys.scroll
     }
     pub fn paste(&mut self, text: &str) {
+        if let Some(editor) = &mut self.prompt {
+            editor.insert(text);
+            return;
+        }
         if let Some(draft) = self.uplink.as_mut().and_then(|job| job.draft.as_mut()) {
             draft.insert(text);
             return;
@@ -299,6 +303,67 @@ impl Console {
     }
     pub fn handle(&mut self, key: KeyCode) -> Action {
         self.notice = None;
+        if let Some((mut entries, mut selected)) = self.local_ai_picker.take() {
+            match key {
+                Esc => return Action::None,
+                Up => selected = selected.saturating_sub(1),
+                Down if !entries.is_empty() => selected = (selected + 1).min(entries.len() - 1),
+                Home => selected = 0,
+                End if !entries.is_empty() => selected = entries.len() - 1,
+                Char('m') => {
+                    if let Some(entry) = entries.get(selected)
+                        && let Some(host) = local_ai::host_kind_for_id(&entry.id)
+                        && let Ok(exe) = std::env::current_exe()
+                    {
+                        match connect::connect(host, &exe, None) {
+                            Ok(_) => {
+                                entries = local_ai::detect_local_ais(&self.models.cfg);
+                                self.notice = Some(K::TuiSaved);
+                            }
+                            Err(_) => self.notice = Some(K::TuiSaveFailed),
+                        }
+                    }
+                }
+                Enter => {
+                    if let Some(entry) = entries.get(selected) {
+                        match local_ai::select_local_ai(&self.models.path, &entry.id) {
+                            Ok((updated, _)) => {
+                                self.models.set_config(updated);
+                                self.notice = Some(if self.connection == Connection::Connected {
+                                    K::ModelsNextStart
+                                } else {
+                                    K::TuiSaved
+                                });
+                                return Action::None;
+                            }
+                            Err(_) => self.notice = Some(K::TuiSaveFailed),
+                        }
+                    }
+                }
+                _ => {}
+            }
+            self.local_ai_picker = Some((entries, selected));
+            return Action::None;
+        }
+        if let Some(editor) = &mut self.prompt {
+            match key {
+                Esc => self.prompt = None,
+                Enter if editor.value.trim().is_empty() => self.notice = Some(K::ModelsRequired),
+                Enter => {
+                    self.prompt_sending = true;
+                    let text = self.prompt.take().unwrap().value;
+                    if let Some((name, _)) = local_ai::active_uplink(&self.models.cfg) {
+                        return Action::Request(IpcRequest::UplinkPrompt {
+                            name: name.to_owned(),
+                            text,
+                        });
+                    }
+                    return Action::Request(IpcRequest::Prompt { text });
+                }
+                _ => editor.key(key),
+            }
+            return Action::None;
+        }
         if let Some(job) = &mut self.uplink
             && let Some(editor) = &mut job.draft
         {
@@ -383,65 +448,85 @@ impl Console {
             return Action::None;
         }
         match self.tab {
-            Tab::Models => match self.models.handle(key, ui, page, &mut self.notice) {
-                Ok(action) => {
-                    if self.notice == Some(K::TuiSaved) && self.connection == Connection::Connected
-                    {
-                        self.notice = Some(K::ModelsNextStart)
-                    }
-                    return action;
+            Tab::Models => {
+                if self.models.root() && key == Char('l') {
+                    let entries = local_ai::detect_local_ais(&self.models.cfg);
+                    let selected = entries.iter().position(|e| e.active).unwrap_or(0);
+                    self.local_ai_picker = Some((entries, selected));
+                    return Action::None;
                 }
-                Err(k) => self.notice = Some(k),
-            },
-            Tab::Live => match self.connection {
-                Connection::Stopped if key == Char('s') => {
-                    self.connection = Connection::Starting;
-                    return Action::StartDaemon;
-                }
-                Connection::Unavailable(_) if key == Char('r') => {
-                    return Action::Request(IpcRequest::StatusCurrent);
-                }
-                Connection::Connected => {
-                    let paused = self
-                        .status
-                        .as_ref()
-                        .is_some_and(|s| s.session.state == SessionState::Paused);
-                    match key {
-                        Char('p') if !paused => return Action::Request(IpcRequest::Pause),
-                        Char('r') if paused => return Action::Request(IpcRequest::Resume),
-                        Char('u') => {
-                            return Action::Request(IpcRequest::UpdateSettings(
-                                RuntimeSettingsPatch {
-                                    muted: Some(!self.settings.muted),
-                                    ..Default::default()
-                                },
-                            ));
+                match self.models.handle(key, ui, page, &mut self.notice) {
+                    Ok(action) => {
+                        if self.notice == Some(K::TuiSaved)
+                            && self.connection == Connection::Connected
+                        {
+                            self.notice = Some(K::ModelsNextStart)
                         }
-                        Char('x') => return Action::Request(IpcRequest::Stop),
-                        Char('v') => {
-                            if let Some(status) = &self.status
-                                && status.recording.state != RecordingState::Unavailable
-                            {
-                                return Action::Request(if status.recording.is_active() {
-                                    IpcRequest::RecordStop
-                                } else {
-                                    IpcRequest::RecordStart
-                                });
+                        return action;
+                    }
+                    Err(k) => self.notice = Some(k),
+                }
+            }
+            Tab::Live => {
+                if key == Char('l') {
+                    let entries = local_ai::detect_local_ais(&self.models.cfg);
+                    let selected = entries.iter().position(|e| e.active).unwrap_or(0);
+                    self.local_ai_picker = Some((entries, selected));
+                    return Action::None;
+                }
+                match self.connection {
+                    Connection::Stopped if key == Char('s') => {
+                        self.connection = Connection::Starting;
+                        return Action::StartDaemon;
+                    }
+                    Connection::Unavailable(_) if key == Char('r') => {
+                        return Action::Request(IpcRequest::StatusCurrent);
+                    }
+                    Connection::Connected => {
+                        let paused = self
+                            .status
+                            .as_ref()
+                            .is_some_and(|s| s.session.state == SessionState::Paused);
+                        match key {
+                            Char('t') if !self.prompt_sending => {
+                                self.prompt = Some(Editor::default());
                             }
+                            Char('p') if !paused => return Action::Request(IpcRequest::Pause),
+                            Char('r') if paused => return Action::Request(IpcRequest::Resume),
+                            Char('u') => {
+                                return Action::Request(IpcRequest::UpdateSettings(
+                                    RuntimeSettingsPatch {
+                                        muted: Some(!self.settings.muted),
+                                        ..Default::default()
+                                    },
+                                ));
+                            }
+                            Char('x') => return Action::Request(IpcRequest::Stop),
+                            Char('v') => {
+                                if let Some(status) = &self.status
+                                    && status.recording.state != RecordingState::Unavailable
+                                {
+                                    return Action::Request(if status.recording.is_active() {
+                                        IpcRequest::RecordStop
+                                    } else {
+                                        IpcRequest::RecordStart
+                                    });
+                                }
+                            }
+                            Char('m' | 'c') => {
+                                let k = if key == Char('m') {
+                                    K::PanelMode
+                                } else {
+                                    K::PanelPacing
+                                };
+                                self.system.picker = Some((k, self.options(k).1))
+                            }
+                            _ => scroll.by(key),
                         }
-                        Char('m' | 'c') => {
-                            let k = if key == Char('m') {
-                                K::PanelMode
-                            } else {
-                                K::PanelPacing
-                            };
-                            self.system.picker = Some((k, self.options(k).1))
-                        }
-                        _ => scroll.by(key),
                     }
+                    _ => scroll.by(key),
                 }
-                _ => scroll.by(key),
-            },
+            }
             Tab::Activity => {
                 let a = &mut self.activity;
                 match key {
@@ -801,6 +886,9 @@ impl Console {
                 });
                 return;
             }
+            IpcRequest::Prompt { .. } | IpcRequest::UplinkPrompt { .. } => {
+                self.prompt_sending = false;
+            }
             _ => {}
         }
         let status = matches!(request, IpcRequest::Status | IpcRequest::StatusCurrent);
@@ -915,7 +1003,9 @@ impl Console {
             Ok(IpcResponse::Accepted) if matches!(request, IpcRequest::ReplayHistory { .. }) => {
                 K::ReplayHint
             }
-            Ok(IpcResponse::Accepted) => return,
+            Ok(IpcResponse::Accepted)
+            | Ok(IpcResponse::CommandOutcome(_))
+            | Ok(IpcResponse::Prompted(_)) => return,
             _ => K::TuiUnavailable,
         };
         if status {
@@ -937,7 +1027,9 @@ impl Console {
             return None;
         }
         match previous {
-            IpcRequest::StatusCurrent => Some(IpcRequest::UplinkList),
+            IpcRequest::StatusCurrent | IpcRequest::UplinkPrompt { .. } => {
+                Some(IpcRequest::UplinkList)
+            }
             IpcRequest::UplinkList => {
                 let job = self.uplink.as_ref()?;
                 job.capabilities
@@ -1280,7 +1372,7 @@ pub async fn run_with_session(
                         }
                         if instance!=app.status.as_ref().and_then(|s|s.instance.as_ref().map(|i|i.nonce)){continue}
                     }
-                    let poll = !uplink_in_flight && matches!(result, Ok(IpcResponse::Status(_) | IpcResponse::Uplinks(_)));
+                    let poll = !uplink_in_flight && matches!(result, Ok(IpcResponse::Status(_) | IpcResponse::Uplinks(_) | IpcResponse::Prompted(_)));
                     app.receive(&req,result);
                     if matches!(req, IpcRequest::UplinkSteer { .. }) {
                         steer_timed_out = app.notice == Some(K::TuiTimedOut);

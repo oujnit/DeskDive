@@ -79,6 +79,11 @@ pub enum Command {
     /// Manage named inference providers and role assignments.
     #[command(subcommand)]
     Provider(ProviderCommand),
+    /// Detect and switch between locally configured AIs (DeepSeek, Codex, Antigravity, ZCode, etc.).
+    LocalAi {
+        #[command(subcommand)]
+        action: Option<LocalAiCommand>,
+    },
     /// Manage the private credentials file.
     #[command(subcommand)]
     Credential(CredentialCommand),
@@ -242,6 +247,21 @@ pub struct ProviderFields {
     credential_name: Option<String>,
     #[arg(long, action = clap::ArgAction::Set)]
     thinking: Option<bool>,
+}
+
+#[derive(Subcommand, Default)]
+pub enum LocalAiCommand {
+    /// Detect and list configured local AIs (API providers and installed CLIs).
+    #[default]
+    List,
+    /// Switch the active local AI in deskdive.toml.
+    Use {
+        /// Local AI identifier (e.g. deepseek, codex, antigravity, zcode, claude, opencode, gemini).
+        id: String,
+        /// Also register DeskDive MCP with the selected host if supported.
+        #[arg(long)]
+        connect_mcp: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -693,5 +713,6 @@ pub async fn dispatch_self_check(
 mod management;
 pub use management::{
     DaemonProcess, ManagementError, dispatch_config, dispatch_credentials, dispatch_daemon,
-    dispatch_management, dispatch_provider, ipc_error_exit, ipc_output,
+    dispatch_local_ai, dispatch_management, dispatch_provider, format_local_ai_human,
+    ipc_error_exit, ipc_output,
 };

@@ -15,6 +15,7 @@ use std::{
 
 pub mod credentials;
 pub mod legacy;
+pub mod local_ai;
 pub mod memory;
 pub mod migrate;
 pub mod persist;
@@ -332,6 +333,7 @@ pub enum UplinkKind {
     Acp,
     LocalStream,
     CodexAppServer,
+    CliPrompt,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

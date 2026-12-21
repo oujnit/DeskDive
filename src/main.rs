@@ -8,10 +8,10 @@ use clap::Parser;
 use deskdive::{
     audio, bench,
     cli::{
-        Cli, Command, DaemonCommand, DaemonProcess, ExitStatusCode, bare_command, dispatch_config,
-        dispatch_credentials, dispatch_management, dispatch_provider, dispatch_record,
-        dispatch_session, dispatch_uplink, ipc_error_exit, ipc_output, machine_error,
-        print_result_localized,
+        Cli, Command, DaemonCommand, DaemonProcess, ExitStatusCode, LocalAiCommand, bare_command,
+        dispatch_config, dispatch_credentials, dispatch_local_ai, dispatch_management,
+        dispatch_provider, dispatch_record, dispatch_session, dispatch_uplink,
+        format_local_ai_human, ipc_error_exit, ipc_output, machine_error, print_result_localized,
     },
     config::{AppConfig, CredentialsStore, EnvFileStore, MemoryStore, default_config_dir},
     control::{self, ControlHandle, ControlRuntime, DesktopClaim, ExecutionMode},
@@ -897,6 +897,18 @@ async fn execute(mut cli: Cli) -> Result<(), Error> {
                 cli.json,
                 hud_locale,
             )?;
+            return Ok(());
+        }
+        Some(Command::LocalAi { action }) => {
+            let hud_locale = output_locale(&cli);
+            let path = cli.config.map_or_else(default_toml_path, Ok)?;
+            let value = dispatch_local_ai(&path, action.unwrap_or(LocalAiCommand::List))?;
+            if cli.json {
+                print_result_localized(&value, true, hud_locale)?;
+            } else {
+                let zh = hud_locale == Locale::ZhCn;
+                print!("{}", format_local_ai_human(&value, zh));
+            }
             return Ok(());
         }
         command => cli.command = command,

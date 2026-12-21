@@ -68,7 +68,7 @@ fn shared_provider_overrides_only_the_model() {
         );
         models.push(resolved.provider.model.unwrap());
     }
-    assert_eq!(models, ["deepseek-chat", "deepseek-reasoner"]);
+    assert_eq!(models, ["deepseek-flash", "deepseek-v4-pro"]);
     let runtime = to_routing_config(&app, Some(&store)).unwrap();
     assert_eq!(
         runtime.profiles[&runtime.routing.verify].adapter,

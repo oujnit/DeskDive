@@ -8,7 +8,7 @@ use crate::{
 pub fn quote_micro_usd(provider: &str, model: &str, usage: &Usage) -> Option<u64> {
     let kind = match provider {
         "local" => return Some(0),
-        "deepseek-reasoner" => "deepseek",
+        "deepseek-flash" | "deepseek-v4-pro" | "deepseek-reasoner" => "deepseek",
         "qwen" | "qwen3.8-omni-flash-realtime" => "qwen-omni-realtime",
         other => other,
     };

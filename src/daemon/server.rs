@@ -196,22 +196,26 @@ impl DaemonServer {
         }
         app.validate().map_err(|_| io::ErrorKind::InvalidData)?;
         let root = default_config_dir().ok_or(io::ErrorKind::NotFound)?;
-        let active_route = match RoutePlan::resolve(app, &Catalog::builtin())
-            .map_err(io::Error::other)?
-            .brain
-        {
-            BrainPlan::Disabled => None,
-            BrainPlan::Remote(route) => Some(match route.model {
-                Some(model) => format!("{}/{model}", route.provider_name),
-                None => route.provider_name,
-            }),
-        };
         let mut routes = BTreeMap::new();
         for (name, cfg) in &app.uplinks {
             if cfg.enabled {
                 routes.insert(name.clone(), (cfg.kind, uplink::from_config(cfg)?));
             }
         }
+        let active_route = if let Some(name) = routes.keys().next() {
+            Some(format!("{name} (local-cli)"))
+        } else {
+            match RoutePlan::resolve(app, &Catalog::builtin())
+                .map_err(io::Error::other)?
+                .brain
+            {
+                BrainPlan::Disabled => None,
+                BrainPlan::Remote(route) => Some(match route.model {
+                    Some(model) => format!("{}/{model}", route.provider_name),
+                    None => route.provider_name,
+                }),
+            }
+        };
         let default_locale = app
             .ui
             .locale

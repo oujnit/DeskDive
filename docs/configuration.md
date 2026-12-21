@@ -30,10 +30,10 @@ thinking = false
 
 [routing]
 speech = "disabled"
-brain = { provider = "shared", model = "deepseek-chat" }
+brain = { provider = "shared", model = "deepseek-flash" }
 decide = "local"
 motor = "direct"
-verify = { provider = "shared", model = "deepseek-reasoner" }
+verify = { provider = "shared", model = "deepseek-v4-pro" }
 
 [control]
 model_timeout_secs = 60
@@ -56,7 +56,7 @@ Starting in `v0.4.0`, generic and local provider kinds do **not** silently injec
 - `cerebras`
 - `sglang-omni`, `openai-grounding`
 
-If `model` is omitted on these kinds, DeskDive returns a configuration error. Official single-protocol endpoints keep aligned defaults: `deepseek-chat` -> `deepseek-chat`, `gemini-live` -> `gemini-4-live`, and `qwen-omni-realtime` -> `qwen3.8-omni-flash-realtime`.
+If `model` is omitted on these kinds, DeskDive returns a configuration error. Official single-protocol endpoints keep aligned defaults: `deepseek-chat` -> `deepseek-flash`, `gemini-live` -> `gemini-4-live`, and `qwen-omni-realtime` -> `qwen3.8-omni-flash-realtime`.
 
 ## Storing API keys privately
 

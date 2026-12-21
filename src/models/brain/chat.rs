@@ -149,6 +149,17 @@ impl Codec for Protocol {
         }
     }
 
+    fn attach_context(&self, turn: &mut Vec<Value>, note: String) {
+        let Some(last) = turn.last_mut() else {
+            return;
+        };
+        if let Some(blocks) = last["content"].as_array_mut() {
+            blocks.push(json!({"type":"text","text":note}));
+        } else if let Some(text) = last["content"].as_str() {
+            last["content"] = json!(format!("{text}\n{note}"));
+        }
+    }
+
     fn attach_image(
         &self,
         turn: &mut Vec<Value>,

@@ -230,7 +230,12 @@ impl LocalIpcClient {
 impl DaemonIpc for LocalIpcClient {
     fn request(&self, request: IpcRequest) -> BoxFuture<'_, io::Result<IpcResponse>> {
         Box::pin(async move {
-            tokio::time::timeout(self.timeout, async {
+            let timeout = if matches!(request, IpcRequest::Prompt { .. }) {
+                self.timeout.max(Duration::from_secs(300))
+            } else {
+                self.timeout
+            };
+            tokio::time::timeout(timeout, async {
                 if !matches!(request, IpcRequest::Status | IpcRequest::StatusCurrent) {
                     return self.exchange(request).await;
                 }

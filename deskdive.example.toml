@@ -11,13 +11,15 @@ endpoint = "https://api.deepseek.com"
 api_key_env = "DEEPSEEK_API_KEY"
 credential_name = "work"
 thinking = false
+# For Retina / 4K displays, raise vision_max_edge (e.g. 1600) for sharper UI text.
+# vision_max_edge = 1600
 
 [routing]
 speech = "disabled"
-brain = { provider = "shared", model = "deepseek-chat" }
+brain = { provider = "shared", model = "deepseek-flash" }
 decide = "local"
 motor = "direct"
-verify = { provider = "shared", model = "deepseek-reasoner" }
+verify = { provider = "shared", model = "deepseek-v4-pro" }
 
 [control]
 model_timeout_secs = 60

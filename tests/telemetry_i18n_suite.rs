@@ -136,7 +136,12 @@ fn prices_respect_cache_modalities_and_unknown_routes() {
         quote_micro_usd("qwen", "qwen3.8-omni-flash-realtime", &split),
         Some(3960)
     );
-    for model in ["deepseek-chat", "deepseek-reasoner"] {
+    for model in [
+        "deepseek-flash",
+        "deepseek-v4-pro",
+        "deepseek-chat",
+        "deepseek-reasoner",
+    ] {
         let full = Usage {
             cached_input_tokens: 0,
             ..usage

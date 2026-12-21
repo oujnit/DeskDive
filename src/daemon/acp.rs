@@ -13,6 +13,7 @@ use std::{collections::HashSet, io};
 pub enum AcpPreset {
     Codex,
     ClaudeCode,
+    OpenCode,
     QwenCode,
     GeminiCli,
     QoderCli,
@@ -23,6 +24,7 @@ impl AcpPreset {
         match name {
             "codex" | "codex-acp" => Some(Self::Codex),
             "claude" | "claude-agent-acp" => Some(Self::ClaudeCode),
+            "opencode" => Some(Self::OpenCode),
             "qwen" => Some(Self::QwenCode),
             "gemini" => Some(Self::GeminiCli),
             "qodercli" => Some(Self::QoderCli),
@@ -40,6 +42,7 @@ impl AcpPreset {
         let (executable, argv) = match self {
             Self::Codex => ("codex-acp", vec![]),
             Self::ClaudeCode => ("claude-agent-acp", vec![]),
+            Self::OpenCode => ("opencode", vec!["acp".into()]),
             Self::QwenCode => ("qwen", vec!["--acp".into()]),
             Self::GeminiCli => ("gemini", vec!["--acp".into()]),
             Self::QoderCli => ("qodercli", vec!["--acp".into()]),

@@ -15,6 +15,8 @@ pub enum HostKind {
     #[value(name = "opencode", alias = "open-code")]
     OpenCode,
     Cursor,
+    #[value(name = "antigravity", alias = "agy")]
+    Antigravity,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -35,7 +37,43 @@ impl HostKind {
                 Self::Codex => ".codex/config.toml",
                 Self::OpenCode => ".config/opencode/opencode.json",
                 Self::Cursor => ".cursor/mcp.json",
+                Self::Antigravity => ".gemini/antigravity/mcp_config.json",
             }))
+    }
+}
+
+pub fn is_connected(host: HostKind, binary_path: &Path) -> bool {
+    let Ok(path) = host.default_path() else {
+        return false;
+    };
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return false;
+    };
+    let Some(bin) = binary_path.to_str() else {
+        return false;
+    };
+    match host {
+        HostKind::Codex => edit_toml(&raw, Some(bin)).ok().flatten().is_none(),
+        HostKind::OpenCode => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return false;
+            }
+            edit_opencode_json(trimmed, Some(bin))
+                .ok()
+                .flatten()
+                .is_none()
+        }
+        HostKind::ClaudeCode | HostKind::Cursor | HostKind::Antigravity => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return false;
+            }
+            edit_json(trimmed, "mcpServers", Some(bin))
+                .ok()
+                .flatten()
+                .is_none()
+        }
     }
 }
 pub fn connect(
@@ -67,9 +105,21 @@ fn update(host: HostKind, binary: Option<&str>, path: Option<&Path>) -> io::Resu
     };
     let next = match host {
         HostKind::Codex => edit_toml(original.as_deref().unwrap_or(""), binary)?,
-        HostKind::OpenCode => edit_opencode_json(original.as_deref().unwrap_or("{}"), binary)?,
-        HostKind::ClaudeCode | HostKind::Cursor => {
-            edit_json(original.as_deref().unwrap_or("{}"), "mcpServers", binary)?
+        HostKind::OpenCode => {
+            let content = original
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("{}");
+            edit_opencode_json(content, binary)?
+        }
+        HostKind::ClaudeCode | HostKind::Cursor | HostKind::Antigravity => {
+            let content = original
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("{}");
+            edit_json(content, "mcpServers", binary)?
         }
     };
     let Some(next) = next else {
